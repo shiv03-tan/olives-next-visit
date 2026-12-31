@@ -8,6 +8,11 @@ T['visit_num']=T.vn
 P['week_source']='folder name'; P=P.sort_values(['Eye_ID','week']); P['visit_num']=P.groupby('Eye_ID').cumcount()+1
 cols=['trial','arm','sid','Patient_ID','Eye_ID','eye','visit_num','week','week_source','CST','BCVA','n_bscans']
 D=pd.concat([T[cols],P[cols]]).sort_values(['trial','Eye_ID','visit_num']).reset_index(drop=True)
+# a visit dated later than a subsequent visit of the same eye is a source date error: treat its week as unknown
+later=D[::-1].groupby(['trial','Eye_ID']).week.transform(lambda s:s.shift(1).cummin())[::-1]
+bad=D.week>later
+print("visits with impossible dates, week removed:",D.loc[bad,['sid','visit_num','week']].values.tolist())
+D.loc[bad,'week_source']='date error'; D.loc[bad,'week']=np.nan
 g=D.groupby(['trial','Eye_ID'])
 for c in ['CST','BCVA','week']:
     D[f'next_{c}']=g[c].shift(-1); D[f'prev_{c}']=g[c].shift(1)

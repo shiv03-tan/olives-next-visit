@@ -16,6 +16,7 @@ UNSTABLE = 0.10   # relative CST change that defines "unstable": agree this with
 B = 2000          # patient-level bootstrap samples
 FEATS = ["CST", "BCVA", "CST_change_prev", "BCVA_change_prev", "weeks_to_next", "weeks_since_prev",
          "weeks_from_baseline", "CST_baseline", "BCVA_baseline", "is_prime", "arm_GILA", "arm_Monthly", "arm_TREX"]
+SHARED = FEATS[:9]   # cross-trial models use only inputs that exist in both trials (no trial or treatment-group flags)
 MODELS = {
     "Ridge": lambda: Ridge(alpha=1.0),
     "Gradient boosting": lambda: HistGradientBoostingRegressor(max_depth=3, learning_rate=0.05, max_iter=300, random_state=0),
@@ -31,16 +32,16 @@ def load(path):
         x[f"arm_{a}"] = (x.arm == a).astype(int)
     missing = x[FEATS].isna().any(axis=1).sum()
     if missing:
-        print(f"WARNING: dropped {missing} pairs with missing features"); x = x.dropna(subset=FEATS)
+        print(f"Dropped {missing} pairs with an unknown previous interval"); x = x.dropna(subset=FEATS)
     c1 = (x.CST - x.prev_CST).abs() / x.prev_CST
     c2 = (x.prev_CST - x.prev2_CST).abs() / x.prev2_CST
     x["stability"] = np.where(x.prev2_CST.isna(), "too few visits",
                               np.where((c1 >= UNSTABLE) | (c2 >= UNSTABLE), "unstable", "stable"))
     return d, x.reset_index(drop=True)
 
-def fit_predict(make, x, tr, te, target, change):
+def fit_predict(make, x, tr, te, target, change, feats=FEATS):
     y = x[f"next_{target}"] - (x[target] if change else 0)
-    p = make().fit(x.loc[tr, FEATS], y[tr]).predict(x.loc[te, FEATS])
+    p = make().fit(x.loc[tr, feats], y[tr]).predict(x.loc[te, feats])
     return p + (x.loc[te, target].values if change else 0)
 
 def row(x, mask, pred, target):
@@ -85,14 +86,14 @@ def main(path):
             q = {"Persistence": x[target].values.astype(float)}
             for name, make in MODELS.items():
                 for change in [False, True]:
-                    p = np.full(len(x), np.nan); p[te] = fit_predict(make, x, tr, te, target, change)
+                    p = np.full(len(x), np.nan); p[te] = fit_predict(make, x, tr, te, target, change, SHARED)
                     q[name + (" (change)" if change else "")] = p
             cross += [dict(target=target, train=a, test=b, model=k, **row(x, te, p, target)) for k, p in q.items()]
     P, C = pd.DataFrame(pooled).round(3), pd.DataFrame(cross).round(3)
     P.to_csv(out / "pooled_and_stability.csv", index=False); C.to_csv(out / "cross_trial.csv", index=False)
 
-    # Example eyes: two where ridge (change) beat persistence most, two where it did worst (at least 6 pairs)
-    k = "Ridge (change)"; z = x.assign(pred=keep["CST"][k])
+    # Example eyes: two where the random forest (change) beat persistence most, two where it did worst (at least 6 pairs)
+    k = "Random forest (change)"; z = x.assign(pred=keep["CST"][k])
     z["gain"] = (z.CST - z.next_CST).abs() - (z.pred - z.next_CST).abs()
     g = z.groupby(["trial", "Eye_ID"]).gain.agg(["mean", "size"]); g = g[g["size"] >= 6].sort_values("mean")
     picks = list(g.index[-2:][::-1]) + list(g.index[:2])
@@ -102,15 +103,15 @@ def main(path):
         a.plot(w, e.next_CST, "o-", color="black", ms=3, label="Measured"); a.plot(w, e.CST, "--", color="#999999", label="Persistence")
         a.plot(w, e.pred, color="#0072B2", label=k)
         a.set_title(f"{'Model better' if i < 2 else 'Model worse'}, {key[0]}", fontsize=9); a.set_xlabel("Study week"); a.set_ylabel("CST (µm)")
-    ax.flat[0].legend(fontsize=7, frameon=False); fig.tight_layout(); fig.savefig(out / "example_eyes.png", dpi=300)
+    fig.tight_layout(rect=(0, 0.05, 1, 1)); fig.legend(*ax.flat[0].get_legend_handles_labels(), loc="lower center", ncol=3, fontsize=8, frameon=False); fig.savefig(out / "example_eyes.png", dpi=300)
 
     chk = P[P.group.eq("All") & P.model.isin(["Persistence", "Ridge", "Gradient boosting"])]
-    expect = {("CST", "Persistence"): 16.4, ("CST", "Ridge"): 16.6, ("CST", "Gradient boosting"): 17.8,
+    expect = {("CST", "Persistence"): 16.4, ("CST", "Ridge"): 16.7, ("CST", "Gradient boosting"): 17.8,
               ("BCVA", "Persistence"): 2.9, ("BCVA", "Ridge"): 2.9, ("BCVA", "Gradient boosting"): 3.6}
-    lines = [f"Pairs: {len(x)} (December: 1310)"]
+    lines = [f"Pairs: {len(x)} (expected 1308)"]
     for r in chk.itertuples():
         w = expect[(r.target, r.model)]
-        lines.append(f"{r.target} {r.model}: {r.MAE:.1f} (December: {w}) {'OK' if abs(r.MAE - w) <= 0.051 else 'DIFFERENT'}")
+        lines.append(f"{r.target} {r.model}: {r.MAE:.1f} (expected {w}) {'OK' if abs(r.MAE - w) <= 0.051 else 'DIFFERENT'}")
     lines += [f"Unstable threshold: {UNSTABLE:.0%}", f"Python {platform.python_version()}, pandas {pd.__version__}, "
               f"numpy {np.__version__}, scikit-learn {sklearn.__version__}", f"Runtime: {time.time()-t0:.0f} s on {platform.system()}"]
     (out / "run_check.txt").write_text("\n".join(lines), encoding="utf-8"); print("\n".join(lines)); print("Saved to", out.resolve())

@@ -3,15 +3,18 @@ import hashlib, urllib.request, zipfile
 from pathlib import Path
 URL = "https://zenodo.org/records/7105232/files/OLIVES_Dataset_Labels.zip?download=1"
 MD5 = "e0b14b14f457e4abcafafdd60b8d3952"
-z = Path("OLIVES_Dataset_Labels.zip")
-md5 = lambda: hashlib.md5(z.read_bytes()).hexdigest()
-if not z.exists() or md5() != MD5:
+md5 = lambda p: hashlib.md5(p.read_bytes()).hexdigest()
+z = next((p for p in Path(".").glob("OLIVES_Dataset_Labels*.zip") if md5(p) == MD5), None)
+if z is None:
     print("Downloading OLIVES labels ...")
-    req = urllib.request.Request(URL, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=300) as r:
-        z.write_bytes(r.read())
-if md5() != MD5:
-    raise SystemExit("The downloaded file is incomplete or different. Delete OLIVES_Dataset_Labels.zip and try again.")
+    z = Path("OLIVES_Dataset_Labels.zip")
+    try:
+        with urllib.request.urlopen(URL, timeout=300) as r:
+            z.write_bytes(r.read())
+    except OSError as e:
+        raise SystemExit(f"Download failed ({e}). Download the file in a browser from {URL} and put it in this folder.")
+    if md5(z) != MD5:
+        raise SystemExit("The downloaded file is incomplete or different. Delete it and try again.")
 with zipfile.ZipFile(z) as f:
     f.extractall("labels")
 hits = [p for p in Path("labels").rglob("full_labels") if (p / "OCT-DME.xlsx").exists()]
